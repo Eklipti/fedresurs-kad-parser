@@ -2,7 +2,7 @@ import asyncio
 import logging
 import random
 from datetime import datetime
-from typing import Optional, Dict, Any, List
+from typing import Any
 
 from bs4 import BeautifulSoup
 from playwright.async_api import async_playwright, Browser, BrowserContext, Page
@@ -20,7 +20,7 @@ class ParserTemplate:
         
         :return: Строка с User-Agent.
         """
-        user_agents: List[str] = [
+        user_agents: list[str] = [
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36",
             "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/14.1.2 Safari/605.1.15",
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:109.0) Gecko/20100101 Firefox/115.0",
@@ -28,7 +28,7 @@ class ParserTemplate:
         ]
         return random.choice(user_agents)
 
-    def _get_random_proxy(self) -> Optional[Dict[str, str]]:
+    def _get_random_proxy(self) -> dict[str, str] | None:
         """
         Возвращает настройки прокси (заглушка).
         
@@ -40,6 +40,13 @@ class ParserTemplate:
 class KadArbitrParser(ParserTemplate):
     """
     Парсер для сайта Картотеки арбитражных дел (kad.arbitr.ru).
+
+    Обоснование выбора технологий:
+    - Playwright: Сайт использует антибот-защиту (требует решения JS-задач, 
+      скачивания wasm-файлов, проверяет специфичные заголовки браузера). 
+      Обойти это с помощью обычных HTTP-запросов (например, requests) невозможно или крайне сложно.
+    - BeautifulSoup (bs4): Используется для парсинга HTML, так как 
+      итоговый ответ с данными дела от сервера приходит в виде HTML-разметки.
     """
 
     def __init__(self, browser: Browser):
@@ -59,7 +66,7 @@ class KadArbitrParser(ParserTemplate):
         ua = self._get_random_user_agent()
         proxy = self._get_random_proxy()
         
-        context_kwargs: Dict[str, Any] = {
+        context_kwargs: dict[str, Any] = {
             "user_agent": ua,
             "viewport": {"width": 1920, "height": 1080}
         }
@@ -70,7 +77,7 @@ class KadArbitrParser(ParserTemplate):
         context = await self.browser.new_context(**context_kwargs)
         return context
 
-    async def get_case_data(self, case_number: str, retries: int = 3, base_delay: float = 2.0) -> Dict[str, Any]:
+    async def get_case_data(self, case_number: str, retries: int = 3, base_delay: float = 2.0) -> dict[str, Any]:
         """
         Цикл получения данных по делу.
         Оснащен механизмом повторных попыток с экспоненциальной задержкой.
@@ -81,7 +88,7 @@ class KadArbitrParser(ParserTemplate):
         :return: Словарь с результатом.
         """
         for attempt in range(1, retries + 1):
-            context: Optional[BrowserContext] = None
+            context: BrowserContext | None = None
             try:
                 logging.info(f"[Kad] Старт обработки дела {case_number} (Попытка {attempt}/{retries})")
                 
@@ -114,7 +121,7 @@ class KadArbitrParser(ParserTemplate):
                 if context:
                     await context.close()
 
-    async def _search_case(self, page: Page, case_number: str) -> Optional[str]:
+    async def _search_case(self, page: Page, case_number: str) -> str | None:
         """
         Вводит номер дела в поиск и дожидается появления ссылки.
         
@@ -136,7 +143,7 @@ class KadArbitrParser(ParserTemplate):
         
         return await link_locator.get_attribute("href")
 
-    async def _parse_card(self, page: Page, case_link: str, case_number: str) -> Dict[str, Any]:
+    async def _parse_card(self, page: Page, case_link: str, case_number: str) -> dict[str, Any]:
         """
         Переходит по ссылке дела и возвращает распарсенный результат.
         
@@ -155,7 +162,7 @@ class KadArbitrParser(ParserTemplate):
         card_html = await page.content()
         return self._parse_card_html(card_html, case_number)
 
-    def _parse_card_html(self, html: str, case_number: str) -> Dict[str, Any]:
+    def _parse_card_html(self, html: str, case_number: str) -> dict[str, Any]:
         """
         Синхронный метод для разбора HTML структуры карточки.
         Оснащен защитой от падения при отсутствии или изменении конкретных тегов.
@@ -167,7 +174,7 @@ class KadArbitrParser(ParserTemplate):
         soup = BeautifulSoup(html, 'html.parser')
         chrono_blocks = soup.find_all('div', class_='b-chrono-cols')
 
-        latest_date_obj: Optional[datetime] = None
+        latest_date_obj: datetime | None = None
         latest_doc_name: str = "Документ не найден"
         latest_date_str: str = "Дата не найдена"
 
