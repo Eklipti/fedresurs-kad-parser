@@ -13,24 +13,10 @@ logging.basicConfig(
     datefmt='%Y-%m-%d %H:%M:%S'
 )
 
-
-class KadArbitrParser:
-    """
-    Парсер для сайта Картотеки арбитражных дел (kad.arbitr.ru).
-    """
-
-    def __init__(self, browser: Browser):
-        """
-        Инициализация парсера.
-        
-        :param browser: Ядро браузера Playwright для создания изолированных контекстов.
-        """
-        self.browser = browser
-
+class ParserTemplate:
     def _get_random_user_agent(self) -> str:
         """
-        Возвращает случайный User-Agent.
-        (Заглушка: можно подключить библиотеку fake_useragent)
+        Возвращает случайный User-Agent (заглушка).
         
         :return: Строка с User-Agent.
         """
@@ -44,12 +30,25 @@ class KadArbitrParser:
 
     def _get_random_proxy(self) -> Optional[Dict[str, str]]:
         """
-        Возвращает настройки прокси.
-        (Заглушка: возвращает None.)
+        Возвращает настройки прокси (заглушка).
         
         :return: Словарь с настройками прокси или None.
         """
         return None
+
+
+class KadArbitrParser(ParserTemplate):
+    """
+    Парсер для сайта Картотеки арбитражных дел (kad.arbitr.ru).
+    """
+
+    def __init__(self, browser: Browser):
+        """
+        Инициализация парсера.
+        
+        :param browser: Ядро браузера Playwright для создания изолированных контекстов.
+        """
+        self.browser = browser
 
     async def _create_context(self) -> BrowserContext:
         """
@@ -112,7 +111,6 @@ class KadArbitrParser:
                     logging.error(f"[Kad] Исчерпаны все {retries} попыток для дела {case_number}")
                     return {case_number: ["Ошибка", "Сетевой сбой / Таймаут"]}
             finally:
-                # Закрытие контекста закрывает все страницы внутри него
                 if context:
                     await context.close()
 
@@ -134,7 +132,7 @@ class KadArbitrParser:
         await page.locator("button[alt='Найти']").click()
 
         link_locator = page.locator("a.num_case").first
-        await link_locator.wait_for(state="visible", timeout=20000)
+        await link_locator.wait_for(state="visible", timeout=10000)
         
         return await link_locator.get_attribute("href")
 
@@ -152,7 +150,7 @@ class KadArbitrParser:
             
         await page.goto(case_link, wait_until="domcontentloaded")
         
-        await page.wait_for_selector(".b-chrono-cols", timeout=15000)
+        await page.wait_for_selector(".b-chrono-cols", timeout=10000)
         
         card_html = await page.content()
         return self._parse_card_html(card_html, case_number)
@@ -199,7 +197,6 @@ class KadArbitrParser:
                         latest_doc_name = doc_name
                         
                 except ValueError as ve:
-                    # Логируем на уровне DEBUG, чтобы не спамить в консоль, если на сайте мусор
                     logging.debug(f"Не удалось распарсить дату '{date_str}': {ve}")
                     continue
                     
