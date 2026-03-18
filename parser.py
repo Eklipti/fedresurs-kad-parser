@@ -56,7 +56,7 @@ class FedresursParser(ParserTemplate):
         Выполняет полный цикл получения данных по ИНН.
         
         :param inn: ИНН для поиска.
-        :return: Словарь с номером дела и последней датой публикации, либо None при ошибке.
+        :return: Список с номером дела и последней датой публикации, либо None при ошибке.
         """
         logging.info(f"[Fedresurs] Начинаем поиск по ИНН: {inn}")
         
@@ -158,10 +158,7 @@ class FedresursParser(ParserTemplate):
                 logging.error(f"[Fedresurs] У выбранного дела отсутствует номер.")
                 return None
             
-            return {
-                "case_number": case_number,
-                "latest_publish_date": global_latest_date_str
-            }
+            return [case_number, global_latest_date_str]
             
         except PlaywrightError as pe:
             logging.error(f"[Fedresurs] Ошибка сети Playwright при получении данных дела: {pe}")
@@ -211,7 +208,7 @@ class KadArbitrParser(ParserTemplate):
         context = await self.browser.new_context(**context_kwargs)
         return context
 
-    async def get_case_data(self, case_number: str, retries: int = 3, base_delay: float = 2.0) -> dict[str, Any]:
+    async def get_case_data(self, case_number: str, retries: int = 3, base_delay: float = 2.0) -> list[str]:
         """
         Цикл получения данных по делу.
         Оснащен механизмом повторных попыток с экспоненциальной задержкой.
@@ -219,7 +216,7 @@ class KadArbitrParser(ParserTemplate):
         :param case_number: Номер арбитражного дела (напр. "А32-28873/2024").
         :param retries: Количество попыток при сетевых сбоях.
         :param base_delay: Базовое время ожидания между попытками в секундах.
-        :return: Словарь с результатом.
+        :return: Список формата ["Дата", "Название"] или ["Ошибка", "Причина"].
         """
         for attempt in range(1, retries + 1):
             context: BrowserContext | None = None
@@ -229,12 +226,13 @@ class KadArbitrParser(ParserTemplate):
                 context = await self._create_context()
                 page = await context.new_page()
                 
+                # kad блокирует запросы, когда navigator.webdriver имеет значение true
                 await page.add_init_script("Object.defineProperty(navigator, 'webdriver', {get: () => undefined})")
                 
                 case_link = await self._search_case(page, case_number)
                 if not case_link:
                     logging.warning(f"[Kad] Ссылка на дело {case_number} не найдена в интерфейсе.")
-                    return {case_number: ["Ошибка", "Дело не найдено"]}
+                    return ["Ошибка", "Дело не найдено"]
                 
                 result_data = await self._parse_card(page, case_link, case_number)
                 
@@ -250,7 +248,7 @@ class KadArbitrParser(ParserTemplate):
                     await asyncio.sleep(sleep_time)
                 else:
                     logging.error(f"[Kad] Исчерпаны все {retries} попыток для дела {case_number}")
-                    return {case_number: ["Ошибка", "Сетевой сбой / Таймаут"]}
+                    return ["Ошибка", "Сетевой сбой / Таймаут"]
             finally:
                 if context:
                     await context.close()
@@ -277,14 +275,14 @@ class KadArbitrParser(ParserTemplate):
         
         return await link_locator.get_attribute("href")
 
-    async def _parse_card(self, page: Page, case_link: str, case_number: str) -> dict[str, Any]:
+    async def _parse_card(self, page: Page, case_link: str, case_number: str) -> list[str]:
         """
         Переходит по ссылке дела и возвращает распарсенный результат.
         
         :param page: Текущая страница (с пробитыми куками).
         :param case_link: Ссылка на карточку.
         :param case_number: Идентификатор для формирования ответа.
-        :return: Словарь с данными.
+        :return: Список формата ["Дата", "Название"] или ["Ошибка", "Причина"].
         """
         if case_link.startswith("/"):
             case_link = f"https://kad.arbitr.ru{case_link}"
@@ -296,14 +294,14 @@ class KadArbitrParser(ParserTemplate):
         card_html = await page.content()
         return self._parse_card_html(card_html, case_number)
 
-    def _parse_card_html(self, html: str, case_number: str) -> dict[str, Any]:
+    def _parse_card_html(self, html: str, case_number: str) -> list[str]:
         """
         Синхронный метод для разбора HTML структуры карточки.
         Оснащен защитой от падения при отсутствии или изменении конкретных тегов.
         
         :param html: Исходный код страницы.
-        :param case_number: Номер дела для ключа словаря.
-        :return: Словарь формата { "Номер": ["Дата", "Название"] }.
+        :param case_number: Номер дела (не используется в возвращаемом значении).
+        :return: Список формата ["Дата", "Название"].
         """
         soup = BeautifulSoup(html, 'html.parser')
         chrono_blocks = soup.find_all('div', class_='b-chrono-cols')
@@ -345,7 +343,7 @@ class KadArbitrParser(ParserTemplate):
                 logging.warning(f"Ошибка при разборе блока документа: {e}")
                 continue
 
-        return {case_number: [latest_date_str, latest_doc_name]}
+        return [latest_date_str, latest_doc_name]
 
 
 async def main():
@@ -357,22 +355,25 @@ async def main():
         browser = await p.chromium.launch(headless=False)
         kad_parser = KadArbitrParser(browser)
         
-        target_inn = "123".strip()
+        target_inn = "231138771115".strip()
         
         fed_result = await fed_parser.get_data_by_inn(target_inn)
         
         if not fed_result:
             logging.warning(f"Данные на Федресурсе для ИНН {target_inn} не найдены. Пропускаем поиск в КАД.")
-            kad_result = None
+            db_record = [target_inn, None, None, None, None]
         else:
-            case_number = fed_result["case_number"]
-            fed_date = fed_result["latest_publish_date"]
-            
+            case_number, fed_date = fed_result
             logging.info(f"Федресурс: ИНН={target_inn}, Дело={case_number}, Дата={fed_date}")
             
             kad_result = await kad_parser.get_case_data(case_number, retries=3)
             logging.info(f"КАД: {kad_result}")
-        
+            
+            # Склеиваем списки: [ИНН] + [Дело, Дата Федресурс] + [Дата КАД, Документ КАД]
+            db_record = [target_inn] + fed_result + kad_result
+            
+            logging.info(f"Готовая запись для БД: {db_record}")        
+
         await api_context.dispose()
         await browser.close()
 
