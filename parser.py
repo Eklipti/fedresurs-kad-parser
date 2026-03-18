@@ -5,7 +5,7 @@ from datetime import datetime
 from typing import Any
 
 from bs4 import BeautifulSoup
-from playwright.async_api import async_playwright, Browser, BrowserContext, Page, APIRequestContext
+from playwright.async_api import async_playwright, Browser, BrowserContext, Page, APIRequestContext, Error as PlaywrightError
 
 logging.basicConfig(
     level=logging.INFO,
@@ -352,6 +352,7 @@ async def main():
         api_context = await p.request.new_context()
         fed_parser = FedresursParser(api_context)
         
+        # Использовать Xvfb
         browser = await p.chromium.launch(headless=False)
         kad_parser = KadArbitrParser(browser)
         
