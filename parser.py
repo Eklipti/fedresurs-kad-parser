@@ -78,6 +78,14 @@ class FedresursParser(ParserTemplate):
         return case_data
 
     async def _get_guid(self, inn: str) -> str | None:
+        """
+        Поиск внутреннего идентификатора (GUID) лица на портале.
+        Осуществляет проверку на точное совпадение переданного ИНН 
+        с результатами поисковой выдачи API.
+        
+        :param inn: ИНН физического или юридического лица (напр. "231138771115").
+        :return: Строка с GUID (напр. "9050bfd8-7c05...") или None при отсутствии совпадений/ошибке.
+        """
         url = f"https://fedresurs.ru/backend/persons?searchString={inn}&limit=15&offset=0&isActive=true"
         headers = {
             "User-Agent": self._get_random_user_agent(),
@@ -112,6 +120,13 @@ class FedresursParser(ParserTemplate):
             return None
 
     async def _get_bankruptcy_data(self, guid: str) -> dict[str, Any] | None:
+        """
+        Получение данных по внутреннему идентификатору.
+        Оснащен логикой поиска самого свежего дела на основе дат последних публикаций.
+        
+        :param guid: Внутренний идентификатор лица.
+        :return: Список формата ["Номер дела", "Дата публикации"] (напр. ["А32-28873/2024", "2025-10-03T..."]) или None при отсутствии дел/ошибке.
+        """
         url = f"https://fedresurs.ru/backend/persons/{guid}/bankruptcy"
         headers = {
             "User-Agent": self._get_random_user_agent(),
