@@ -8,13 +8,6 @@ from typing import Any
 from bs4 import BeautifulSoup
 from playwright.async_api import async_playwright, Browser, BrowserContext, Page, APIRequestContext, Error as PlaywrightError
 
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(levelname)s - %(message)s',
-    datefmt='%Y-%m-%d %H:%M:%S',
-    stream=sys.stdout
-)
-
 class ParserTemplate:
     def _get_random_user_agent(self) -> str:
         """
@@ -361,39 +354,3 @@ class KadArbitrParser(ParserTemplate):
                 continue
 
         return [latest_date_str, latest_doc_name]
-
-
-async def main():
-    async with async_playwright() as p:
-        
-        api_context = await p.request.new_context()
-        fed_parser = FedresursParser(api_context)
-        
-        # Использовать Xvfb
-        browser = await p.chromium.launch(headless=False)
-        kad_parser = KadArbitrParser(browser)
-        
-        target_inn = "231138771115".strip()
-        
-        fed_result = await fed_parser.get_data_by_inn(target_inn)
-        
-        if not fed_result:
-            logging.warning(f"Данные на Федресурсе для ИНН {target_inn} не найдены. Пропускаем поиск в КАД.")
-            db_record = [target_inn, None, None, None, None]
-        else:
-            case_number, fed_date = fed_result
-            logging.info(f"Федресурс: ИНН={target_inn}, Дело={case_number}, Дата={fed_date}")
-            
-            kad_result = await kad_parser.get_case_data(case_number, retries=3)
-            logging.info(f"КАД: {kad_result}")
-            
-            # Склеиваем списки: [ИНН] + [Дело, Дата Федресурс] + [Дата КАД, Документ КАД]
-            db_record = [target_inn] + fed_result + kad_result
-            
-            logging.info(f"Готовая запись для БД: {db_record}")        
-
-        await api_context.dispose()
-        await browser.close()
-
-if __name__ == "__main__":
-    asyncio.run(main())
