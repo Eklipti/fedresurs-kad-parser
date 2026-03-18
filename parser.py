@@ -5,7 +5,7 @@ from datetime import datetime
 from typing import Any
 
 from bs4 import BeautifulSoup
-from playwright.async_api import async_playwright, Browser, BrowserContext, Page
+from playwright.async_api import async_playwright, Browser, BrowserContext, Page, APIRequestContext
 
 logging.basicConfig(
     level=logging.INFO,
@@ -35,6 +35,140 @@ class ParserTemplate:
         :return: Словарь с настройками прокси или None.
         """
         return None
+
+
+class FedresursParser(ParserTemplate):
+    """
+    Парсер для API fedresurs.ru.
+    Обоснование: Использует внутренний API-клиент Playwright для отправки легковесных GET-запросов 
+    вместо эмуляции полноценного браузера, так как сервер отдает чистый JSON. requests или aiohttp
+    не используется, т.к. Playwright будет использован повторно.
+    """
+
+    def __init__(self, api_context: APIRequestContext):
+        """
+        :param api_context: API-контекст Playwright для выполнения HTTP-запросов.
+        """
+        self.api_context = api_context
+
+    async def get_data_by_inn(self, inn: str) -> dict[str, Any] | None:
+        """
+        Выполняет полный цикл получения данных по ИНН.
+        
+        :param inn: ИНН для поиска.
+        :return: Словарь с номером дела и последней датой публикации, либо None при ошибке.
+        """
+        logging.info(f"[Fedresurs] Начинаем поиск по ИНН: {inn}")
+        
+        guid = await self._get_guid(inn)
+        if not guid:
+            logging.warning(f"[Fedresurs] Не удалось найти GUID для ИНН {inn}")
+            return None
+            
+        logging.info(f"[Fedresurs] GUID найден. Получаем данные о банкротстве...")
+        logging.debug(f"[Fedresurs] Полный GUID: {guid}")
+        
+        case_data = await self._get_bankruptcy_data(guid)
+        if not case_data:
+            logging.warning(f"[Fedresurs] Не удалось извлечь дело для GUID")
+            return None
+            
+        return case_data
+
+    async def _get_guid(self, inn: str) -> str | None:
+        url = f"https://fedresurs.ru/backend/persons?searchString={inn}&limit=15&offset=0&isActive=true"
+        headers = {
+            "User-Agent": self._get_random_user_agent(),
+            "Referer": f"https://fedresurs.ru/entities?searchString={inn}",
+            "Accept": "application/json, text/plain, */*",
+            "Cache-Control": "no-cache"
+        }
+        
+        try:
+            response = await self.api_context.get(url, headers=headers, timeout=10000)
+            if not response.ok:
+                logging.error(f"[Fedresurs] Ошибка API при поиске ИНН. Статус: {response.status}")
+                return None
+                
+            data = await response.json()
+            page_data = data.get("pageData", [])
+            
+            if page_data:
+                for person in page_data:
+                    if person.get("inn") == inn:
+                        return person.get("guid")
+                logging.warning(f"[Fedresurs] Точного совпадения по ИНН {inn} не найдено.")
+                return None
+                
+            return None
+            
+        except PlaywrightError as pe:
+            logging.error(f"[Fedresurs] Ошибка сети Playwright при получении GUID: {pe}")
+            return None
+        except ValueError as ve:
+            logging.error(f"[Fedresurs] Ошибка парсинга JSON при получении GUID: {ve}")
+            return None
+
+    async def _get_bankruptcy_data(self, guid: str) -> dict[str, Any] | None:
+        url = f"https://fedresurs.ru/backend/persons/{guid}/bankruptcy"
+        headers = {
+            "User-Agent": self._get_random_user_agent(),
+            "Referer": f"https://fedresurs.ru/persons/{guid}",
+            "Accept": "application/json, text/plain, */*",
+            "Cache-Control": "no-cache"
+        }
+        
+        try:
+            response = await self.api_context.get(url, headers=headers, timeout=10000)
+            if not response.ok:
+                logging.error(f"[Fedresurs] Ошибка API при получении дел. Статус: {response.status}")
+                return None
+                
+            data = await response.json()
+            legal_cases = data.get("legalCases", [])
+            
+            if not legal_cases:
+                return None
+                
+            best_case = None
+            global_latest_date_obj: datetime | None = None
+            global_latest_date_str = "Дата не найдена"
+            
+            for case in legal_cases:
+                for pub in case.get("lastPublications", []):
+                    pub_date_str = pub.get("datePublish")
+                    if pub_date_str:
+                        try:
+                            current_date_obj = datetime.fromisoformat(pub_date_str)
+                            
+                            if global_latest_date_obj is None or current_date_obj > global_latest_date_obj:
+                                global_latest_date_obj = current_date_obj
+                                global_latest_date_str = pub_date_str
+                                best_case = case
+                        except ValueError as ve:
+                            logging.debug(f"[Fedresurs] Ошибка парсинга даты '{pub_date_str}': {ve}")
+            
+            if not best_case:
+                logging.error(f"[Fedresurs] Не найдено ни одной корректной даты публикации для дел по GUID.")
+                return None
+                
+            case_number = best_case.get("number")
+            
+            if not case_number:
+                logging.error(f"[Fedresurs] У выбранного дела отсутствует номер.")
+                return None
+            
+            return {
+                "case_number": case_number,
+                "latest_publish_date": global_latest_date_str
+            }
+            
+        except PlaywrightError as pe:
+            logging.error(f"[Fedresurs] Ошибка сети Playwright при получении данных дела: {pe}")
+            return None
+        except ValueError as ve:
+            logging.error(f"[Fedresurs] Ошибка парсинга JSON при получении данных дела: {ve}")
+            return None
 
 
 class KadArbitrParser(ParserTemplate):
@@ -216,17 +350,30 @@ class KadArbitrParser(ParserTemplate):
 
 async def main():
     async with async_playwright() as p:
-        # Для Docker обязательно headless=True
+        
+        api_context = await p.request.new_context()
+        fed_parser = FedresursParser(api_context)
+        
         browser = await p.chromium.launch(headless=False)
+        kad_parser = KadArbitrParser(browser)
         
-        parser = KadArbitrParser(browser)
+        target_inn = "123".strip()
         
-        case_num = "А32-28873/2024"
-        result = await parser.get_case_data(case_num, retries=3)
+        fed_result = await fed_parser.get_data_by_inn(target_inn)
         
-        print("--- РЕЗУЛЬТАТ ---")
-        print(result)
+        if not fed_result:
+            logging.warning(f"Данные на Федресурсе для ИНН {target_inn} не найдены. Пропускаем поиск в КАД.")
+            kad_result = None
+        else:
+            case_number = fed_result["case_number"]
+            fed_date = fed_result["latest_publish_date"]
+            
+            logging.info(f"Федресурс: ИНН={target_inn}, Дело={case_number}, Дата={fed_date}")
+            
+            kad_result = await kad_parser.get_case_data(case_number, retries=3)
+            logging.info(f"КАД: {kad_result}")
         
+        await api_context.dispose()
         await browser.close()
 
 if __name__ == "__main__":
